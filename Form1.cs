@@ -5,7 +5,7 @@ using NAudio.Wave;
 namespace AudioSignalMonitor;
 
 /// <summary>
-/// 以 NAudio 提供低延遲的波形監測，並使用固定大小的環狀緩衝區。
+/// 以 NAudio 同時監測多個輸入裝置，每台裝置各有獨立的擷取、緩衝與波形列。
 /// 將音訊擷取與 UI 繪製分離，可避免 UI 卡頓造成音訊回呼延遲或掉樣。
 /// </summary>
 public partial class Form1 : Form
@@ -18,12 +18,9 @@ public partial class Form1 : Form
     private const float ClippingPeakDbfs = -1.0f;
     private const float TooQuietRmsDbfs = -35.0f;
 
-    private readonly SampleRingBuffer ringBuffer = new(RingBufferSamples);
-    private readonly short[] drawBuffer = new short[RingBufferSamples];
-    private WaveInEvent? waveIn;
-    private float lastPeakDbfs = MinDbfs;
-    private float lastRmsDbfs = MinDbfs;
-    private int lastQuality = (int)RecordingQuality.TooQuiet;
+    private readonly List<DeviceMonitor> devices = new();
+    private bool isMonitoring;
+    private bool loadingDevices;
 
     private enum RecordingQuality
     {
@@ -32,174 +29,359 @@ public partial class Form1 : Form
         ClippingRisk
     }
 
-    /// <summary>
-    /// 初始化表單並將建構子內的工作量控制在最低，
-    /// 避免在視窗建立時阻塞訊息迴圈而影響後續音訊擷取。
-    /// </summary>
     public Form1()
     {
         InitializeComponent();
     }
 
-    /// <summary>
-    /// 載入輸入裝置清單並確保 UI 完成初始化後再啟動音訊擷取。
-    /// 這樣可避免開機即啟用裝置而造成不必要的資源占用或啟動延遲。
-    /// </summary>
     private void Form1_Load(object sender, EventArgs e)
     {
         LoadInputDevices();
     }
 
     /// <summary>
-    /// 視窗關閉時停止擷取，避免背景音訊執行緒在 UI 結束後仍持續運作。
+    /// 視窗關閉時停止所有裝置，避免背景音訊執行緒在 UI 結束後仍持續運作。
     /// </summary>
     private void Form1_FormClosing(object sender, FormClosingEventArgs e)
     {
-        StopMonitoring();
+        StopAllMonitoring();
     }
 
-    /// <summary>
-    /// 以固定格式啟動音訊擷取，並使用較小的緩衝以保持低延遲。
-    /// 緩衝大小控制在中等範圍可兼顧 CPU 負擔與抖動容忍度，
-    /// 避免過小導致頻繁回呼、過大造成可視化延遲。
-    /// </summary>
     private void StartButton_Click(object sender, EventArgs e)
     {
         StartMonitoring();
     }
 
-    /// <summary>
-    /// 停止擷取並釋放裝置，讓其他應用程式可以使用相同的輸入來源。
-    /// </summary>
     private void StopButton_Click(object sender, EventArgs e)
     {
-        StopMonitoring();
+        StopAllMonitoring();
     }
 
     /// <summary>
-    /// 以固定頻率刷新波形與訊號指示，而非每個樣本都重繪。
-    /// 透過計時器控制重繪頻率可降低 CPU 成本並避免 UI 執行緒過載。
+    /// 以固定頻率刷新各裝置的訊號指示與可見波形，而非每個樣本都重繪。
     /// </summary>
     private void UiTimer_Tick(object sender, EventArgs e)
     {
-        UpdateLevelIndicator();
-        waveformPanel.Invalidate();
+        foreach (DeviceMonitor device in devices)
+        {
+            if (device.WaveIn == null)
+            {
+                continue;
+            }
+
+            UpdateLevelIndicator(device);
+
+            if (IsDeviceRowVisible(device))
+            {
+                device.WaveformPanel.Invalidate();
+            }
+        }
     }
 
-    /// <summary>
-    /// 將環狀緩衝中的最新樣本繪製成波形。
-    /// 使用每像素取最小/最大值的方法，
-    /// 即使取樣率高也能維持快速繪製與低 CPU 使用率。
-    /// </summary>
-    private void WaveformPanel_Paint(object sender, PaintEventArgs e)
+    private void DevicesFlowPanel_Resize(object sender, EventArgs e)
     {
-        DrawWaveform(e.Graphics, waveformPanel.ClientRectangle);
+        ResizeDeviceRows();
     }
 
     /// <summary>
-    /// 載入可用的輸入裝置並以裝置索引建立對應。
-    /// 將 SelectedIndex 作為 DeviceNumber 可避免額外的索引轉換成本。
+    /// 載入所有輸入裝置，每台建立一列勾選項目與波形。
+    /// 預設勾選第一台，維持先前開啟程式即可按開始的行為。
     /// </summary>
     private void LoadInputDevices()
     {
-        deviceComboBox.Items.Clear();
+        loadingDevices = true;
+        devices.Clear();
+        devicesFlowPanel.Controls.Clear();
 
         int count = WaveInEvent.DeviceCount;
         if (count == 0)
         {
-            deviceComboBox.Items.Add("找不到輸入裝置");
-            deviceComboBox.SelectedIndex = 0;
-            startButton.Enabled = false;
-            statusLabel.Text = "狀態：無裝置";
+            devicesFlowPanel.Controls.Add(new Label
+            {
+                AutoSize = true,
+                Text = "找不到輸入裝置"
+            });
+            loadingDevices = false;
+            UpdateControlsAndStatus();
             return;
         }
 
         for (int i = 0; i < count; i++)
         {
             WaveInCapabilities caps = WaveInEvent.GetCapabilities(i);
-            deviceComboBox.Items.Add($"{i}: {caps.ProductName}");
+            var device = new DeviceMonitor(i, caps.ProductName);
+            CreateDeviceRow(device);
+            devices.Add(device);
+            devicesFlowPanel.Controls.Add(device.Row);
+            device.CheckBox.Checked = i == 0;
+            device.StatusLabel.Text = device.CheckBox.Checked ? "狀態：待命" : "狀態：未選取";
         }
 
-        deviceComboBox.SelectedIndex = 0;
-        startButton.Enabled = true;
-        statusLabel.Text = "狀態：待命";
-        peakLabel.Text = $"Peak：{MinDbfs:F1} dBFS";
-        rmsLabel.Text = $"RMS：{MinDbfs:F1} dBFS";
+        loadingDevices = false;
+        ResizeDeviceRows();
+        UpdateControlsAndStatus();
     }
 
     /// <summary>
-    /// 以指定格式初始化並啟動 WaveIn 擷取。
-    /// 音訊回呼內保持精簡，可降低緩衝溢位與掉樣風險。
+    /// 建立單一裝置的顯示列：上方為勾選、狀態與 Peak／RMS，下方為該裝置的波形。
+    /// </summary>
+    private void CreateDeviceRow(DeviceMonitor device)
+    {
+        var header = new TableLayoutPanel
+        {
+            ColumnCount = 4,
+            RowCount = 1,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+            Padding = new Padding(4, 0, 4, 0)
+        };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18f));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
+        header.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+        device.CheckBox = new CheckBox
+        {
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Text = $"{device.DeviceNumber}: {device.Name}",
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        device.CheckBox.CheckedChanged += (_, _) => DeviceCheckBox_CheckedChanged(device);
+
+        device.StatusLabel = CreateHeaderLabel("狀態：未選取");
+        device.PeakLabel = CreateHeaderLabel($"Peak：{MinDbfs:F1} dBFS");
+        device.RmsLabel = CreateHeaderLabel($"RMS：{MinDbfs:F1} dBFS");
+
+        header.Controls.Add(device.CheckBox, 0, 0);
+        header.Controls.Add(device.StatusLabel, 1, 0);
+        header.Controls.Add(device.PeakLabel, 2, 0);
+        header.Controls.Add(device.RmsLabel, 3, 0);
+
+        device.WaveformPanel = new BufferedPanel
+        {
+            BackColor = Color.Black,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
+        };
+        device.WaveformPanel.Paint += (_, e) =>
+            DrawWaveform(device, e.Graphics, device.WaveformPanel.ClientRectangle);
+
+        var row = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 2,
+            Height = 170,
+            Width = 860,
+            Margin = new Padding(0, 0, 0, 8),
+            BorderStyle = BorderStyle.FixedSingle
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        row.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
+        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        row.Controls.Add(header, 0, 0);
+        row.Controls.Add(device.WaveformPanel, 0, 1);
+
+        device.Row = row;
+    }
+
+    private static Label CreateHeaderLabel(string text)
+    {
+        return new Label
+        {
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Text = text,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+    }
+
+    /// <summary>
+    /// 未監測時勾選只是選取；監測中勾選立即加入，取消勾選立即停止該台。
+    /// </summary>
+    private void DeviceCheckBox_CheckedChanged(DeviceMonitor device)
+    {
+        if (loadingDevices)
+        {
+            return;
+        }
+
+        if (isMonitoring)
+        {
+            if (device.CheckBox.Checked)
+            {
+                StartDevice(device);
+                if (device.WaveIn != null)
+                {
+                    uiTimer.Start();
+                }
+            }
+            else
+            {
+                StopDevice(device, "狀態：已停止");
+            }
+        }
+        else
+        {
+            device.StatusLabel.Text = device.CheckBox.Checked ? "狀態：待命" : "狀態：未選取";
+            device.StatusLabel.ForeColor = SystemColors.ControlText;
+        }
+
+        UpdateControlsAndStatus();
+    }
+
+    /// <summary>
+    /// 開始監測所有已勾選裝置。單台啟動失敗只標示在該列，不影響其他裝置。
     /// </summary>
     private void StartMonitoring()
     {
-        if (waveIn != null)
+        if (isMonitoring || !devices.Any(device => device.CheckBox.Checked))
         {
             return;
         }
 
-        if (deviceComboBox.SelectedIndex < 0)
+        isMonitoring = true;
+
+        foreach (DeviceMonitor device in devices.Where(device => device.CheckBox.Checked))
         {
-            return;
+            StartDevice(device);
         }
 
-        waveIn = new WaveInEvent
+        if (devices.Any(device => device.WaveIn != null))
         {
-            DeviceNumber = deviceComboBox.SelectedIndex,
+            uiTimer.Start();
+        }
+        else
+        {
+            // 全部啟動失敗時回到待命，讓使用者修正後可直接再按開始。
+            isMonitoring = false;
+            uiTimer.Stop();
+        }
+
+        UpdateControlsAndStatus();
+    }
+
+    /// <summary>
+    /// 停止所有裝置但保留勾選，下次按開始不用重新選取。
+    /// </summary>
+    private void StopAllMonitoring()
+    {
+        isMonitoring = false;
+        uiTimer.Stop();
+
+        foreach (DeviceMonitor device in devices)
+        {
+            StopDevice(device, device.CheckBox.Checked ? "狀態：待命" : "狀態：未選取");
+        }
+
+        UpdateControlsAndStatus();
+    }
+
+    /// <summary>
+    /// 以固定格式啟動單一裝置擷取。緩衝大小兼顧低延遲、CPU 負擔與抖動容忍度。
+    /// </summary>
+    private bool StartDevice(DeviceMonitor device)
+    {
+        if (device.WaveIn != null)
+        {
+            return true;
+        }
+
+        ResetDeviceLevels(device);
+        device.RingBuffer.Clear();
+
+        var waveIn = new WaveInEvent
+        {
+            DeviceNumber = device.DeviceNumber,
             WaveFormat = new WaveFormat(SampleRate, BitsPerSample, Channels),
             BufferMilliseconds = 30,
             NumberOfBuffers = 3
         };
 
-        waveIn.DataAvailable += OnDataAvailable;
-        waveIn.RecordingStopped += OnRecordingStopped;
+        device.WaveIn = waveIn;
+        device.DataAvailableHandler = (sender, e) => OnDataAvailable(device, sender, e);
+        device.RecordingStoppedHandler = (sender, e) => OnRecordingStopped(device, sender, e);
+        waveIn.DataAvailable += device.DataAvailableHandler;
+        waveIn.RecordingStopped += device.RecordingStoppedHandler;
 
-        ringBuffer.Clear();
-        Volatile.Write(ref lastPeakDbfs, MinDbfs);
-        Volatile.Write(ref lastRmsDbfs, MinDbfs);
-        Volatile.Write(ref lastQuality, (int)RecordingQuality.TooQuiet);
+        try
+        {
+            waveIn.StartRecording();
+        }
+        catch (Exception ex)
+        {
+            CleanupWaveIn(device);
+            device.StatusLabel.Text = $"狀態：錯誤：{ex.Message}";
+            device.StatusLabel.ForeColor = Color.OrangeRed;
+            return false;
+        }
 
-        waveIn.StartRecording();
-        uiTimer.Start();
+        device.StatusLabel.Text = "狀態：監測中";
+        device.StatusLabel.ForeColor = SystemColors.ControlText;
+        return true;
+    }
 
-        startButton.Enabled = false;
-        stopButton.Enabled = true;
-        deviceComboBox.Enabled = false;
-        statusLabel.Text = "狀態：監測中";
+    private void StopDevice(DeviceMonitor device, string statusText, bool isError = false)
+    {
+        CleanupWaveIn(device);
+        ResetDeviceLevels(device);
+        device.RingBuffer.Clear();
+        device.WaveformPanel.Invalidate();
+        device.StatusLabel.Text = statusText;
+        device.StatusLabel.ForeColor = isError ? Color.OrangeRed : SystemColors.ControlText;
     }
 
     /// <summary>
-    /// 停止擷取、解除事件並釋放資源。
-    /// 完整清理可避免音訊執行緒殘留或裝置鎖定造成的後續啟動失敗。
+    /// 先解除裝置參照再停止擷取，遲到的回呼會因參照不符而被忽略，
+    /// 避免已停止或重新啟動的裝置被舊事件干擾。
     /// </summary>
-    private void StopMonitoring()
+    private static void CleanupWaveIn(DeviceMonitor device)
     {
-        WaveInEvent? current = waveIn;
+        WaveInEvent? current = device.WaveIn;
         if (current == null)
         {
             return;
         }
 
-        waveIn = null;
-        uiTimer.Stop();
+        device.WaveIn = null;
 
-        current.DataAvailable -= OnDataAvailable;
-        current.RecordingStopped -= OnRecordingStopped;
-        current.StopRecording();
-        current.Dispose();
+        if (device.DataAvailableHandler != null)
+        {
+            current.DataAvailable -= device.DataAvailableHandler;
+            device.DataAvailableHandler = null;
+        }
 
-        startButton.Enabled = true;
-        stopButton.Enabled = false;
-        deviceComboBox.Enabled = true;
-        statusLabel.Text = "狀態：已停止";
+        if (device.RecordingStoppedHandler != null)
+        {
+            current.RecordingStopped -= device.RecordingStoppedHandler;
+            device.RecordingStoppedHandler = null;
+        }
+
+        try
+        {
+            current.StopRecording();
+        }
+        catch
+        {
+            // 裝置可能已被移除；停止失敗不應阻止釋放與其他裝置繼續監測。
+        }
+        finally
+        {
+            current.Dispose();
+        }
     }
 
     /// <summary>
-    /// 將進來的樣本寫入環狀緩衝並計算峰值。
-    /// 回呼內僅做必要計算，能降低慢速系統上的即時音訊中斷風險。
+    /// 將單一裝置的樣本寫入其環狀緩衝，並在同一次迴圈計算 Peak 與 RMS。
     /// </summary>
-    private void OnDataAvailable(object? sender, WaveInEventArgs e)
+    private static void OnDataAvailable(DeviceMonitor device, object? sender, WaveInEventArgs e)
     {
+        if (!ReferenceEquals(device.WaveIn, sender))
+        {
+            return;
+        }
+
         int sampleCount = e.BytesRecorded / 2;
         if (sampleCount <= 0)
         {
@@ -209,7 +391,7 @@ public partial class Form1 : Form
         ReadOnlySpan<byte> bytes = e.Buffer.AsSpan(0, sampleCount * 2);
         ReadOnlySpan<short> samples = MemoryMarshal.Cast<byte, short>(bytes);
 
-        ringBuffer.Write(samples);
+        device.RingBuffer.Write(samples);
 
         float peakLinear = 0f;
         double sumSquares = 0d;
@@ -231,54 +413,134 @@ public partial class Form1 : Form
         float rmsDbfs = ToDbfs(rmsLinear);
         RecordingQuality quality = EvaluateQuality(peakDbfs, rmsDbfs);
 
-        Volatile.Write(ref lastPeakDbfs, peakDbfs);
-        Volatile.Write(ref lastRmsDbfs, rmsDbfs);
-        Volatile.Write(ref lastQuality, (int)quality);
+        Volatile.Write(ref device.LastPeakDbfs, peakDbfs);
+        Volatile.Write(ref device.LastRmsDbfs, rmsDbfs);
+        Volatile.Write(ref device.LastQuality, (int)quality);
     }
 
     /// <summary>
-    /// 當裝置異常停止時，確保 UI 狀態一致。
-    /// 必須切回 UI 執行緒更新控制項，以避免跨執行緒例外。
+    /// 裝置異常停止時只更新該列，其他裝置繼續監測。
     /// </summary>
-    private void OnRecordingStopped(object? sender, StoppedEventArgs e)
+    private void OnRecordingStopped(DeviceMonitor device, object? sender, StoppedEventArgs e)
     {
-        if (InvokeRequired)
+        if (!ReferenceEquals(device.WaveIn, sender))
         {
-            BeginInvoke(new Action(() => OnRecordingStopped(sender, e)));
             return;
         }
 
-        StopMonitoring();
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(() => OnRecordingStopped(device, sender, e)));
+            return;
+        }
+
+        if (e.Exception == null)
+        {
+            StopDevice(device, "狀態：已停止");
+        }
+        else
+        {
+            StopDevice(device, $"狀態：錯誤：{e.Exception.Message}", isError: true);
+        }
+
+        UpdateControlsAndStatus();
+    }
+
+    private static void ResetDeviceLevels(DeviceMonitor device)
+    {
+        Volatile.Write(ref device.LastPeakDbfs, MinDbfs);
+        Volatile.Write(ref device.LastRmsDbfs, MinDbfs);
+        Volatile.Write(ref device.LastQuality, (int)RecordingQuality.TooQuiet);
+        device.PeakLabel.Text = $"Peak：{MinDbfs:F1} dBFS";
+        device.RmsLabel.Text = $"RMS：{MinDbfs:F1} dBFS";
     }
 
     /// <summary>
-    /// 更新 Peak / RMS 以及錄音品質狀態。
-    /// 以 dBFS 呈現可直接反映與數位滿刻度的距離。
+    /// 更新單一裝置的 Peak／RMS 與錄音品質狀態。
     /// </summary>
-    private void UpdateLevelIndicator()
+    private static void UpdateLevelIndicator(DeviceMonitor device)
     {
-        float peakDbfs = Volatile.Read(ref lastPeakDbfs);
-        float rmsDbfs = Volatile.Read(ref lastRmsDbfs);
-        RecordingQuality quality = (RecordingQuality)Volatile.Read(ref lastQuality);
+        float peakDbfs = Volatile.Read(ref device.LastPeakDbfs);
+        float rmsDbfs = Volatile.Read(ref device.LastRmsDbfs);
+        var quality = (RecordingQuality)Volatile.Read(ref device.LastQuality);
 
-        peakLabel.Text = $"Peak：{peakDbfs:F1} dBFS";
-        rmsLabel.Text = $"RMS：{rmsDbfs:F1} dBFS";
+        device.PeakLabel.Text = $"Peak：{peakDbfs:F1} dBFS";
+        device.RmsLabel.Text = $"RMS：{rmsDbfs:F1} dBFS";
 
         switch (quality)
         {
             case RecordingQuality.ClippingRisk:
-                statusLabel.Text = "狀態：Clipping";
-                statusLabel.ForeColor = Color.OrangeRed;
+                device.StatusLabel.Text = "狀態：Clipping";
+                device.StatusLabel.ForeColor = Color.OrangeRed;
                 break;
             case RecordingQuality.Optimal:
-                statusLabel.Text = "狀態：Optimal";
-                statusLabel.ForeColor = Color.LimeGreen;
+                device.StatusLabel.Text = "狀態：Optimal";
+                device.StatusLabel.ForeColor = Color.Green;
                 break;
             default:
-                statusLabel.Text = "狀態：Too Quiet";
-                statusLabel.ForeColor = Color.DarkRed;
+                device.StatusLabel.Text = "狀態：Too Quiet";
+                device.StatusLabel.ForeColor = Color.DarkRed;
                 break;
         }
+    }
+
+    private void UpdateControlsAndStatus()
+    {
+        int checkedCount = devices.Count(device => device.CheckBox.Checked);
+        int runningCount = devices.Count(device => device.WaveIn != null);
+
+        startButton.Enabled = !isMonitoring && checkedCount > 0;
+        stopButton.Enabled = isMonitoring;
+
+        if (devices.Count == 0)
+        {
+            overallStatusLabel.Text = "狀態：無裝置";
+        }
+        else if (!isMonitoring)
+        {
+            overallStatusLabel.Text = $"狀態：待命，已勾選 {checkedCount} 台";
+        }
+        else if (runningCount > 0)
+        {
+            overallStatusLabel.Text = $"狀態：監測中 {runningCount} 台";
+        }
+        else if (checkedCount > 0)
+        {
+            overallStatusLabel.Text = "狀態：監測中斷，請停止後重新開始";
+        }
+        else
+        {
+            overallStatusLabel.Text = "狀態：監測中（未勾選裝置）";
+        }
+    }
+
+    private void ResizeDeviceRows()
+    {
+        int width = Math.Max(320, devicesFlowPanel.ClientSize.Width - devicesFlowPanel.Padding.Horizontal - 2);
+
+        // 一至兩台時用滿可用高度；三台以上固定列高並捲動，避免波形被壓得太扁。
+        int availableHeight = devicesFlowPanel.ClientSize.Height - devicesFlowPanel.Padding.Vertical;
+        int height = devices.Count is >= 1 and <= 2
+            ? Math.Max(170, (availableHeight - (devices.Count - 1) * 8) / devices.Count)
+            : 170;
+
+        foreach (DeviceMonitor device in devices)
+        {
+            device.Row.Width = width;
+            device.Row.Height = height;
+        }
+    }
+
+    private bool IsDeviceRowVisible(DeviceMonitor device)
+    {
+        if (!device.Row.Visible)
+        {
+            return false;
+        }
+
+        Rectangle viewport = devicesFlowPanel.RectangleToScreen(devicesFlowPanel.ClientRectangle);
+        Rectangle row = device.Row.RectangleToScreen(device.Row.ClientRectangle);
+        return viewport.IntersectsWith(row);
     }
 
     private static RecordingQuality EvaluateQuality(float peakDbfs, float rmsDbfs)
@@ -303,10 +565,10 @@ public partial class Form1 : Form
     }
 
     /// <summary>
-    /// 以每像素最小/最大值方式繪製近期樣本。
-    /// 這種方式避免建立大量點列，可降低 GC 壓力並保持低 CPU 使用率。
+    /// 以每像素最小／最大值方式繪製單一裝置的近期樣本，
+    /// 避免建立大量點列，降低 GC 壓力並保持低 CPU 使用率。
     /// </summary>
-    private void DrawWaveform(Graphics graphics, Rectangle bounds)
+    private static void DrawWaveform(DeviceMonitor device, Graphics graphics, Rectangle bounds)
     {
         graphics.Clear(Color.Black);
 
@@ -315,7 +577,7 @@ public partial class Form1 : Form
             return;
         }
 
-        int sampleCount = ringBuffer.CopyLatest(drawBuffer);
+        int sampleCount = device.RingBuffer.CopyLatest(device.DrawBuffer);
         float centerY = bounds.Height / 2f;
 
         using Pen midlinePen = new(Color.FromArgb(64, 255, 255, 255));
@@ -343,7 +605,7 @@ public partial class Form1 : Form
 
             for (int i = start; i < end; i++)
             {
-                short sample = drawBuffer[i];
+                short sample = device.DrawBuffer[i];
                 if (sample < min)
                 {
                     min = sample;
@@ -360,6 +622,43 @@ public partial class Form1 : Form
             graphics.DrawLine(wavePen, x, minY, x, maxY);
         }
     }
+
+    /// <summary>
+    /// 單一輸入裝置的擷取狀態、緩衝與顯示控制項。
+    /// </summary>
+    private sealed class DeviceMonitor
+    {
+        public DeviceMonitor(int deviceNumber, string name)
+        {
+            DeviceNumber = deviceNumber;
+            Name = name;
+            RingBuffer = new SampleRingBuffer(RingBufferSamples);
+            DrawBuffer = new short[RingBufferSamples];
+            LastPeakDbfs = MinDbfs;
+            LastRmsDbfs = MinDbfs;
+            LastQuality = (int)RecordingQuality.TooQuiet;
+        }
+
+        public int DeviceNumber { get; }
+        public string Name { get; }
+        public SampleRingBuffer RingBuffer { get; }
+        public short[] DrawBuffer { get; }
+
+        public TableLayoutPanel Row { get; set; } = null!;
+        public CheckBox CheckBox { get; set; } = null!;
+        public Label StatusLabel { get; set; } = null!;
+        public Label PeakLabel { get; set; } = null!;
+        public Label RmsLabel { get; set; } = null!;
+        public BufferedPanel WaveformPanel { get; set; } = null!;
+
+        public WaveInEvent? WaveIn;
+        public EventHandler<WaveInEventArgs>? DataAvailableHandler;
+        public EventHandler<StoppedEventArgs>? RecordingStoppedHandler;
+
+        public float LastPeakDbfs;
+        public float LastRmsDbfs;
+        public int LastQuality;
+    }
 }
 
 /// <summary>
@@ -374,8 +673,7 @@ internal sealed class SampleRingBuffer
     private bool wrapped;
 
     /// <summary>
-    /// 建立固定容量的環狀緩衝。
-    /// 固定大小可避免長時間監測導致記憶體無限制成長。
+    /// 建立固定容量的環狀緩衝，避免長時間監測導致記憶體無限制成長。
     /// </summary>
     /// <param name="capacity">可容納的樣本數量。</param>
     public SampleRingBuffer(int capacity)
@@ -397,8 +695,7 @@ internal sealed class SampleRingBuffer
     }
 
     /// <summary>
-    /// 寫入樣本到環狀緩衝並覆寫最舊資料。
-    /// 覆寫行為可維持固定延遲並避免額外配置。
+    /// 寫入樣本到環狀緩衝並覆寫最舊資料，維持固定延遲並避免額外配置。
     /// </summary>
     /// <param name="samples">要寫入的樣本。</param>
     public void Write(ReadOnlySpan<short> samples)
@@ -419,8 +716,7 @@ internal sealed class SampleRingBuffer
     }
 
     /// <summary>
-    /// 依時間順序複製最新樣本到目的陣列。
-    /// 這個讀取流程專為 UI 繪製最佳化，以縮短鎖定時間。
+    /// 依時間順序複製最新樣本到目的陣列，縮短鎖定時間以利 UI 繪製。
     /// </summary>
     /// <param name="destination">接收樣本的緩衝區。</param>
     /// <returns>實際複製的樣本數。</returns>
@@ -460,9 +756,6 @@ internal sealed class SampleRingBuffer
 /// </summary>
 internal sealed class BufferedPanel : Panel
 {
-    /// <summary>
-    /// 啟用雙重緩衝並在尺寸變更時重繪，以避免高頻繪製的撕裂感。
-    /// </summary>
     public BufferedPanel()
     {
         DoubleBuffered = true;

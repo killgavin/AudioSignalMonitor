@@ -1,4 +1,4 @@
-﻿namespace AudioSignalMonitor;
+namespace AudioSignalMonitor;
 
 partial class Form1
 {
@@ -7,13 +7,11 @@ partial class Form1
     /// </summary>
     private System.ComponentModel.IContainer components = null;
 
-    private ComboBox deviceComboBox;
+    private Panel topPanel;
     private Button startButton;
     private Button stopButton;
-    private Label statusLabel;
-    private Label peakLabel;
-    private Label rmsLabel;
-    private BufferedPanel waveformPanel;
+    private Label overallStatusLabel;
+    private FlowLayoutPanel devicesFlowPanel;
     private System.Windows.Forms.Timer uiTimer;
 
     /// <summary>
@@ -37,105 +35,85 @@ partial class Form1
     private void InitializeComponent()
     {
         this.components = new System.ComponentModel.Container();
-        this.deviceComboBox = new System.Windows.Forms.ComboBox();
+        this.topPanel = new System.Windows.Forms.Panel();
         this.startButton = new System.Windows.Forms.Button();
         this.stopButton = new System.Windows.Forms.Button();
-        this.statusLabel = new System.Windows.Forms.Label();
-        this.peakLabel = new System.Windows.Forms.Label();
-        this.rmsLabel = new System.Windows.Forms.Label();
-        this.waveformPanel = new AudioSignalMonitor.BufferedPanel();
+        this.overallStatusLabel = new System.Windows.Forms.Label();
+        this.devicesFlowPanel = new System.Windows.Forms.FlowLayoutPanel();
         this.uiTimer = new System.Windows.Forms.Timer(this.components);
+        this.topPanel.SuspendLayout();
         this.SuspendLayout();
-        // 
-        // deviceComboBox
-        // 
-        this.deviceComboBox.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-        this.deviceComboBox.FormattingEnabled = true;
-        this.deviceComboBox.Location = new System.Drawing.Point(12, 12);
-        this.deviceComboBox.Name = "deviceComboBox";
-        this.deviceComboBox.Size = new System.Drawing.Size(320, 23);
-        this.deviceComboBox.TabIndex = 0;
-        // 
+        //
+        // topPanel
+        //
+        this.topPanel.Controls.Add(this.overallStatusLabel);
+        this.topPanel.Controls.Add(this.stopButton);
+        this.topPanel.Controls.Add(this.startButton);
+        this.topPanel.Dock = System.Windows.Forms.DockStyle.Top;
+        this.topPanel.Location = new System.Drawing.Point(0, 0);
+        this.topPanel.Name = "topPanel";
+        this.topPanel.Size = new System.Drawing.Size(900, 42);
+        this.topPanel.TabIndex = 0;
+        //
         // startButton
-        // 
-        this.startButton.Location = new System.Drawing.Point(348, 12);
+        //
+        this.startButton.Location = new System.Drawing.Point(12, 9);
         this.startButton.Name = "startButton";
-        this.startButton.Size = new System.Drawing.Size(90, 23);
-        this.startButton.TabIndex = 1;
+        this.startButton.Size = new System.Drawing.Size(90, 24);
+        this.startButton.TabIndex = 0;
         this.startButton.Text = "開始";
         this.startButton.UseVisualStyleBackColor = true;
         this.startButton.Click += new System.EventHandler(this.StartButton_Click);
-        // 
+        //
         // stopButton
-        // 
+        //
         this.stopButton.Enabled = false;
-        this.stopButton.Location = new System.Drawing.Point(444, 12);
+        this.stopButton.Location = new System.Drawing.Point(110, 9);
         this.stopButton.Name = "stopButton";
-        this.stopButton.Size = new System.Drawing.Size(90, 23);
-        this.stopButton.TabIndex = 2;
+        this.stopButton.Size = new System.Drawing.Size(90, 24);
+        this.stopButton.TabIndex = 1;
         this.stopButton.Text = "停止";
         this.stopButton.UseVisualStyleBackColor = true;
         this.stopButton.Click += new System.EventHandler(this.StopButton_Click);
-        // 
-        // statusLabel
-        // 
-        this.statusLabel.AutoSize = true;
-        this.statusLabel.Location = new System.Drawing.Point(548, 15);
-        this.statusLabel.Name = "statusLabel";
-        this.statusLabel.Size = new System.Drawing.Size(63, 15);
-        this.statusLabel.TabIndex = 3;
-        this.statusLabel.Text = "狀態：未知";
-        // 
-        // peakLabel
-        // 
-        this.peakLabel.AutoSize = true;
-        this.peakLabel.Location = new System.Drawing.Point(640, 15);
-        this.peakLabel.Name = "peakLabel";
-        this.peakLabel.Size = new System.Drawing.Size(108, 15);
-        this.peakLabel.TabIndex = 4;
-        this.peakLabel.Text = "Peak：-120.0 dBFS";
-        // 
-        // rmsLabel
-        // 
-        this.rmsLabel.AutoSize = true;
-        this.rmsLabel.Location = new System.Drawing.Point(772, 15);
-        this.rmsLabel.Name = "rmsLabel";
-        this.rmsLabel.Size = new System.Drawing.Size(106, 15);
-        this.rmsLabel.TabIndex = 5;
-        this.rmsLabel.Text = "RMS：-120.0 dBFS";
-        // 
-        // waveformPanel
-        // 
-        this.waveformPanel.Anchor = ((System.Windows.Forms.AnchorStyles)((((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom) 
-        | System.Windows.Forms.AnchorStyles.Left) 
-        | System.Windows.Forms.AnchorStyles.Right)));
-        this.waveformPanel.BackColor = System.Drawing.Color.Black;
-        this.waveformPanel.Location = new System.Drawing.Point(12, 48);
-        this.waveformPanel.Name = "waveformPanel";
-        this.waveformPanel.Size = new System.Drawing.Size(876, 390);
-        this.waveformPanel.TabIndex = 6;
-        this.waveformPanel.Paint += new System.Windows.Forms.PaintEventHandler(this.WaveformPanel_Paint);
-        // 
+        //
+        // overallStatusLabel
+        //
+        this.overallStatusLabel.AutoSize = true;
+        this.overallStatusLabel.Location = new System.Drawing.Point(212, 13);
+        this.overallStatusLabel.Name = "overallStatusLabel";
+        this.overallStatusLabel.Size = new System.Drawing.Size(63, 15);
+        this.overallStatusLabel.TabIndex = 2;
+        this.overallStatusLabel.Text = "狀態：未知";
+        //
+        // devicesFlowPanel
+        //
+        this.devicesFlowPanel.AutoScroll = true;
+        this.devicesFlowPanel.Dock = System.Windows.Forms.DockStyle.Fill;
+        this.devicesFlowPanel.FlowDirection = System.Windows.Forms.FlowDirection.TopDown;
+        this.devicesFlowPanel.Location = new System.Drawing.Point(0, 42);
+        this.devicesFlowPanel.Name = "devicesFlowPanel";
+        this.devicesFlowPanel.Padding = new System.Windows.Forms.Padding(12);
+        this.devicesFlowPanel.Size = new System.Drawing.Size(900, 518);
+        this.devicesFlowPanel.TabIndex = 1;
+        this.devicesFlowPanel.WrapContents = false;
+        this.devicesFlowPanel.Resize += new System.EventHandler(this.DevicesFlowPanel_Resize);
+        //
         // uiTimer
-        // 
+        //
         this.uiTimer.Interval = 250; // 約 4 FPS 更新頻率
         this.uiTimer.Tick += new System.EventHandler(this.UiTimer_Tick);
         this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-        this.ClientSize = new System.Drawing.Size(900, 450);
-        this.Controls.Add(this.waveformPanel);
-        this.Controls.Add(this.rmsLabel);
-        this.Controls.Add(this.peakLabel);
-        this.Controls.Add(this.statusLabel);
-        this.Controls.Add(this.stopButton);
-        this.Controls.Add(this.startButton);
-        this.Controls.Add(this.deviceComboBox);
-        this.MinimumSize = new System.Drawing.Size(700, 380);
+        this.ClientSize = new System.Drawing.Size(900, 560);
+        this.Controls.Add(this.devicesFlowPanel);
+        this.Controls.Add(this.topPanel);
+        this.MinimumSize = new System.Drawing.Size(700, 420);
         this.Name = "Form1";
         this.Text = "音訊訊號監測";
         this.FormClosing += new System.Windows.Forms.FormClosingEventHandler(this.Form1_FormClosing);
         this.Load += new System.EventHandler(this.Form1_Load);
+        this.topPanel.ResumeLayout(false);
+        this.topPanel.PerformLayout();
         this.ResumeLayout(false);
-        this.PerformLayout();
     }
 
     #endregion
