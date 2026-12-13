@@ -10,6 +10,7 @@ partial class Form1
     private Panel topPanel;
     private Button startButton;
     private Button stopButton;
+    private Button resetMeasurementButton;
     private Label overallStatusLabel;
     private FlowLayoutPanel devicesFlowPanel;
     private System.Windows.Forms.Timer uiTimer;
@@ -38,6 +39,7 @@ partial class Form1
         this.topPanel = new System.Windows.Forms.Panel();
         this.startButton = new System.Windows.Forms.Button();
         this.stopButton = new System.Windows.Forms.Button();
+        this.resetMeasurementButton = new System.Windows.Forms.Button();
         this.overallStatusLabel = new System.Windows.Forms.Label();
         this.devicesFlowPanel = new System.Windows.Forms.FlowLayoutPanel();
         this.uiTimer = new System.Windows.Forms.Timer(this.components);
@@ -47,6 +49,7 @@ partial class Form1
         // topPanel
         //
         this.topPanel.Controls.Add(this.overallStatusLabel);
+        this.topPanel.Controls.Add(this.resetMeasurementButton);
         this.topPanel.Controls.Add(this.stopButton);
         this.topPanel.Controls.Add(this.startButton);
         this.topPanel.Dock = System.Windows.Forms.DockStyle.Top;
@@ -76,13 +79,23 @@ partial class Form1
         this.stopButton.UseVisualStyleBackColor = true;
         this.stopButton.Click += new System.EventHandler(this.StopButton_Click);
         //
+        // resetMeasurementButton
+        //
+        this.resetMeasurementButton.Location = new System.Drawing.Point(208, 9);
+        this.resetMeasurementButton.Name = "resetMeasurementButton";
+        this.resetMeasurementButton.Size = new System.Drawing.Size(90, 24);
+        this.resetMeasurementButton.TabIndex = 2;
+        this.resetMeasurementButton.Text = "重新測量";
+        this.resetMeasurementButton.UseVisualStyleBackColor = true;
+        this.resetMeasurementButton.Click += new System.EventHandler(this.ResetMeasurementButton_Click);
+        //
         // overallStatusLabel
         //
         this.overallStatusLabel.AutoSize = true;
-        this.overallStatusLabel.Location = new System.Drawing.Point(212, 13);
+        this.overallStatusLabel.Location = new System.Drawing.Point(310, 13);
         this.overallStatusLabel.Name = "overallStatusLabel";
         this.overallStatusLabel.Size = new System.Drawing.Size(63, 15);
-        this.overallStatusLabel.TabIndex = 2;
+        this.overallStatusLabel.TabIndex = 3;
         this.overallStatusLabel.Text = "狀態：未知";
         //
         // devicesFlowPanel
